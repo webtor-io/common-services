@@ -2,6 +2,8 @@ package services
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ const (
 	pgPasswordFlag        = "postgres-password"
 	pgDatabaseFlag        = "postgres-database"
 	pgSSLFlag             = "postgres-ssl"
+	pgSSLCAFlag           = "postgres-ssl-ca"
 	pgPoolSizeFlag        = "postgres-pool-size"
 	pgMinIdleConnsFlag    = "postgres-min-idle-conns"
 	pgMaxConnAgeFlag      = "postgres-max-conn-age"
@@ -65,6 +68,12 @@ func RegisterPGFlags(f []cli.Flag) []cli.Flag {
 			Name:   pgSSLFlag,
 			Usage:  "postgres ssl",
 			EnvVar: "PG_SSL",
+		},
+		cli.GenericFlag{
+			Name:   pgSSLCAFlag,
+			Usage:  "CA certificate(s) of the postgres server, the PEM text itself: turns ssl on and accepts only a server with a certificate from this CA for postgres-host (empty = the server is not checked)",
+			Value:  &pgSSLCA{},
+			EnvVar: "PG_SSL_CA",
 		},
 		cli.IntFlag{
 			Name:   pgPoolSizeFlag,
@@ -123,6 +132,26 @@ func RegisterPGFlags(f []cli.Flag) []cli.Flag {
 	)
 }
 
+// pgSSLCA is the value of the postgres-ssl-ca flag. It is parsed as a flag so
+// that a bad value stops the service at start.
+type pgSSLCA struct {
+	pool *x509.CertPool
+}
+
+func (s *pgSSLCA) Set(v string) error {
+	if v == "" {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(v)) {
+		return errors.New("no PEM certificate in it (the text of the certificate is expected, not a path)")
+	}
+	s.pool = pool
+	return nil
+}
+
+func (s *pgSSLCA) String() string { return "" }
+
 type PG struct {
 	host            string
 	port            int
@@ -130,6 +159,7 @@ type PG struct {
 	password        string
 	database        string
 	ssl             bool
+	sslCA           *x509.CertPool
 	poolSize        int
 	minIdleConns    int
 	maxConnAge      time.Duration
@@ -149,6 +179,10 @@ func NewPG(c *cli.Context) *PG {
 	idleTimeout, _ := time.ParseDuration(c.String(pgIdleTimeoutFlag))
 	minRetryBackoff, _ := time.ParseDuration(c.String(pgMinRetryBackoffFlag))
 	maxRetryBackoff, _ := time.ParseDuration(c.String(pgMaxRetryBackoffFlag))
+	var sslCA *x509.CertPool
+	if v, ok := c.Generic(pgSSLCAFlag).(*pgSSLCA); ok {
+		sslCA = v.pool
+	}
 	return &PG{
 		host:            c.String(pgHostFlag),
 		port:            c.Int(pgPortFlag),
@@ -156,6 +190,7 @@ func NewPG(c *cli.Context) *PG {
 		password:        c.String(pgPasswordFlag),
 		database:        c.String(pgDatabaseFlag),
 		ssl:             c.Bool(pgSSLFlag),
+		sslCA:           sslCA,
 		poolSize:        c.Int(pgPoolSizeFlag),
 		minIdleConns:    c.Int(pgMinIdleConnsFlag),
 		maxConnAge:      maxConnAge,
@@ -189,7 +224,13 @@ func (s *PG) get() *pg.DB {
 	if s.tcpUserTimeout > 0 && !tcpUserTimeoutSupported {
 		log.Warnf("postgres: TCP_USER_TIMEOUT is Linux-only, PG_TCP_USER_TIMEOUT=%v ignored on this OS", s.tcpUserTimeout)
 	}
-	if s.ssl {
+	if s.sslCA != nil {
+		opts.TLSConfig = &tls.Config{
+			RootCAs:    s.sslCA,
+			ServerName: s.host,
+		}
+	} else if s.ssl {
+		log.Warn("postgres: the server's certificate is not checked, set PG_SSL_CA to check it")
 		opts.TLSConfig = &tls.Config{
 			InsecureSkipVerify: true,
 		}
