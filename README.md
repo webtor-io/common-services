@@ -46,9 +46,10 @@ cut at once; `NewGracefulServer` logs a warning at startup when that happens.
 ## PG
 `PG_SSL=true` encrypts the connection but accepts any server certificate. To make
 sure the service talks to its own database, put the text of the CA certificate
-(PEM, several are allowed) into `PG_SSL_CA`: TLS is then always on, and the server
-must present a certificate issued by that CA for `PG_HOST`. A value without a
-certificate in it stops the service at start.
+(PEM, several are allowed) into `PG_SSL_CA`: logins and queries then always go
+over TLS, and only to a server with a certificate issued by that CA for `PG_HOST`
+(go-pg still sends query cancel requests in plain text). A value that cannot be
+read in full stops the service at start; an empty one counts as not set.
 
 ## Example usage
 

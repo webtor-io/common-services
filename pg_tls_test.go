@@ -48,7 +48,8 @@ func fakePG(t *testing.T, cfg *tls.Config) (port string, logins *atomic.Int32) {
 			_, _ = c.Write([]byte{'S'})
 			c = tls.Server(c, cfg)
 		}
-		if n, _ := c.Read(buf); n == 0 { // startup message
+		// The startup message. Shorter is the goodbye go-pg sends on close.
+		if n, _ := c.Read(buf); n < 8 {
 			return
 		}
 		logins.Add(1)
@@ -141,9 +142,12 @@ func TestPGServerCertificate(t *testing.T) {
 }
 
 // A CA that cannot be read must stop the service at start, not leave the
-// check off.
+// check off, nor be dropped from a bundle until the day it is needed.
 func TestPGSSLCARejectsBadValue(t *testing.T) {
-	for _, v := range []string{"/etc/ssl/ca.pem", " ", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"} {
+	const notDER = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	good := otherCA(t)
+	cut := good[:len(good)/2] + "\n"
+	for _, v := range []string{"/etc/ssl/ca.pem", " ", notDER, cut, good + notDER, notDER + good, good + cut, cut + good} {
 		t.Setenv("PG_SSL_CA", v)
 		if _, err := newPGFromCLI(); err == nil || !strings.Contains(err.Error(), "postgres-ssl-ca") {
 			t.Errorf("%q: err = %v, want a parse error naming the flag", v, err)

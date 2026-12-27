@@ -3,8 +3,10 @@ package services
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,7 +73,7 @@ func RegisterPGFlags(f []cli.Flag) []cli.Flag {
 		},
 		cli.GenericFlag{
 			Name:   pgSSLCAFlag,
-			Usage:  "CA certificate(s) of the postgres server, the PEM text itself: turns ssl on and accepts only a server with a certificate from this CA for postgres-host (empty = the server is not checked)",
+			Usage:  "CA certificate(s) of the postgres server, the PEM text itself: turns ssl on and accepts only a server with a certificate from this CA for postgres-host (not set = the server is not checked)",
 			Value:  &pgSSLCA{},
 			EnvVar: "PG_SSL_CA",
 		},
@@ -142,9 +144,19 @@ func (s *pgSSLCA) Set(v string) error {
 	if v == "" {
 		return nil
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM([]byte(v)) {
-		return errors.New("no PEM certificate in it (the text of the certificate is expected, not a path)")
+	// Not AppendCertsFromPEM: it is content with one good certificate and skips
+	// the broken ones silently. pem.Decode skips them too, hence the count.
+	pool, n := x509.NewCertPool(), 0
+	for b, rest := pem.Decode([]byte(v)); b != nil; b, rest = pem.Decode(rest) {
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			return err
+		}
+		pool.AddCert(c)
+		n++
+	}
+	if n == 0 || n != strings.Count(v, "-----BEGIN ") {
+		return errors.New("no PEM certificate in it, or a broken one (the text of the certificate is expected, not a path)")
 	}
 	s.pool = pool
 	return nil
